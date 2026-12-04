@@ -261,6 +261,25 @@ Agents never see a runner address or secret: every call goes to Draft,
 which checks the command policy, forwards it, and records it.
 `scripts/test-craft-tools.js` runs these tools against a stub API.
 
+### Assets (EP-20)
+
+Every file attached to a story or epic, and every image pasted into a
+description or comment, is an asset with versions. When you iterate on a
+file that is already attached, add a version of it rather than uploading a
+copy. The `context` tool's **Files and assets** section says the same to
+agents.
+
+| Tool                | What it does                                                                                 |
+| ------------------- | -------------------------------------------------------------------------------------------- |
+| `asset_get`         | An asset's version tree, head, and where each version is used, by `asset_id` or `attachment_id`. |
+| `asset_add_version` | Upload a local file as a child of `parent_version_id`; `story_number` / `epic_number` move that list to it. |
+
+Files over 10 MB go straight to storage through an upload slot when the
+server offers one, and as multipart otherwise; the result's `via` says
+which. `scripts/test-asset-tools.js` runs the tools against a stub API, and
+against a real stack when `FOUNDRY_E2E_API_URL`, `_TOKEN`, `_PROJECT` and
+`_STORY` are set.
+
 ## Layout
 
 ```

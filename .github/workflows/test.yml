@@ -44,3 +44,6 @@ jobs:
       # content. Stringifying them would still look like it works, so the
       # content type is asserted, over the real stdio transport.
       - run: node scripts/test-craft-tools.js
+      # #679: asset_add_version's field names are checked literally: a
+      # dropped parent_version_id is not refused, it parents on the head.
+      - run: node scripts/test-asset-tools.js
