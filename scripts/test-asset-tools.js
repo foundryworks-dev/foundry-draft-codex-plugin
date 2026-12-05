@@ -243,6 +243,36 @@ async function stubTests() {
     assert.strictEqual(seen[2].raw.length, 10 * 1024 * 1024 + 1);
   });
 
+  await test("asset_add_version, over 10 MB: a slot 5xx falls back to multipart", async () => {
+    seen.length = 0;
+    respond = (req) => {
+      if (req.url.endsWith("/uploads/config")) return [200, { direct_upload: true }];
+      if (req.url.endsWith("/uploads")) return [500, { error: "internal", message: "internal server error" }];
+      return [201, { version: { seq: 2 } }];
+    };
+    const r = await srv.call("asset_add_version", { project_id: P, asset_id: A, file_path: big, parent_version_id: V1, note: "n" });
+    assert.ok(r.value, r.error);
+    assert.strictEqual(r.value.via, "multipart");
+    assert.deepStrictEqual(seen.map((s) => `${s.method} ${s.url}`), [
+      `GET /v1/projects/${P}/uploads/config`,
+      `POST /v1/projects/${P}/uploads`,
+      `POST /v1/projects/${P}/assets/${A}/versions`,
+    ]);
+    assert.deepStrictEqual(seen[2].form.fields, { parent_version_id: V1, note: "n" });
+  });
+
+  await test("asset_add_version, over 10 MB: a slot 4xx is an error, with no multipart retry", async () => {
+    seen.length = 0;
+    respond = (req) => {
+      if (req.url.endsWith("/uploads/config")) return [200, { direct_upload: true }];
+      if (req.url.endsWith("/uploads")) return [413, { error: "file_too_large", message: "file exceeds 50 MB limit" }];
+      return [201, { version: { seq: 2 } }];
+    };
+    const r = await srv.call("asset_add_version", { project_id: P, asset_id: A, file_path: big, parent_version_id: V1 });
+    assert.ok(r.error && /413/.test(r.error), r.error);
+    assert.strictEqual(seen.length, 2);
+  });
+
   await test("asset_add_version, over 10 MB without direct_upload: multipart", async () => {
     seen.length = 0;
     respond = (req) => (req.url.endsWith("/uploads/config") ? [200, { direct_upload: false }] : [201, { version: { seq: 2 } }]);

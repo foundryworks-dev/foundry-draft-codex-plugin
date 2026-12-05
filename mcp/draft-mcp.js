@@ -512,7 +512,9 @@ async function api(method, path, body) {
         : typeof parsed === "string" && parsed
           ? parsed
           : res.statusText;
-    throw new Error(`Draft API ${method} ${path} → ${res.status}: ${detail}`);
+    const err = new Error(`Draft API ${method} ${path} → ${res.status}: ${detail}`);
+    err.status = res.status;
+    throw err;
   }
   return parsed;
 }
@@ -994,17 +996,29 @@ const TOOLS = [
         const cfg = await api("GET", `/v1/projects/${p}/uploads/config`).catch(() => null);
         direct = Boolean(cfg && cfg.direct_upload);
       }
+      let slot = null;
       if (direct) {
         // Slot, PUT to the signed URL (no Foundry credentials: it goes to
         // the bucket), complete. Same JSON back as the multipart route.
-        const slot = await api("POST", `/v1/projects/${p}/uploads`, {
-          purpose: "asset_version",
-          asset_id: String(a.asset_id),
-          filename,
-          content_type: contentType,
-          size: stat.size,
-          ...fields,
-        });
+        try {
+          slot = await api("POST", `/v1/projects/${p}/uploads`, {
+            purpose: "asset_version",
+            asset_id: String(a.asset_id),
+            filename,
+            content_type: contentType,
+            size: stat.size,
+            ...fields,
+          });
+        } catch (e) {
+          // A 5xx is the server failing to sign (on GCP: the runtime account
+          // lacks TokenCreator, or the IAM Credentials API is off). Send it
+          // through the API as multipart instead, as the web app does; that
+          // works up to Cloud Run's 32 MiB. A 4xx (too large, wrong type, no
+          // access) would fail the same way as multipart: surface it.
+          if (!(e.status >= 500)) throw e;
+        }
+      }
+      if (slot) {
         const put = await fetch(slot.upload.url, {
           method: slot.upload.method,
           headers: slot.upload.headers,
