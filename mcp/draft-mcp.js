@@ -81,7 +81,7 @@ function legacyHeaders() {
   return parts.length ? { "X-Foundry-Legacy": parts.join(",") } : {};
 }
 
-const SERVER_INFO = { name: "draft", version: "1.1.0" };
+const SERVER_INFO = { name: "draft", version: "1.2.0" };
 // Echoed back to the client when it doesn't send its own preferred
 // protocol version in `initialize`.
 const DEFAULT_PROTOCOL = "2025-06-18";
@@ -512,7 +512,9 @@ async function api(method, path, body) {
         : typeof parsed === "string" && parsed
           ? parsed
           : res.statusText;
-    throw new Error(`Draft API ${method} ${path} → ${res.status}: ${detail}`);
+    const err = new Error(`Draft API ${method} ${path} → ${res.status}: ${detail}`);
+    err.status = res.status;
+    throw err;
   }
   return parsed;
 }
@@ -925,12 +927,168 @@ const TOOLS = [
       await api("DELETE", `/v1/projects/${seg(a.project_id)}/crafts/sessions/${seg(a.session_id)}`);
       return { closed: true, session_id: a.session_id };
     },
+  },  // Assets (EP-20, #679). Every attached file and pasted image is an asset
+  // with versions. Agents iterating on an attached file add a version of it
+  // instead of uploading a copy. Argument names are the REST field names
+  // exactly: an unknown field is not refused by every endpoint, and a
+  // dropped parent_version_id silently parents the version on the head.
+  {
+    name: "asset_get",
+    description:
+      "Get an asset: its versions (id, seq, parent_version_id, status open/selected/abandoned), its head, and where each version is used. Give asset_id, or attachment_id to start from a file (an attachment row's id, or the id in an inline image's /attachments/{id} URL).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project_id: { type: "string", description: "The project UUID." },
+        asset_id: { type: "string", description: "The asset UUID." },
+        attachment_id: { type: "string", description: "An attachment UUID, resolved to its asset." },
+      },
+      required: ["project_id"],
+    },
+    run: async (a) => {
+      if (Boolean(a.asset_id) === Boolean(a.attachment_id)) {
+        throw new Error("Give exactly one of asset_id or attachment_id.");
+      }
+      const p = seg(a.project_id);
+      if (a.asset_id) return api("GET", `/v1/projects/${p}/assets/${seg(a.asset_id)}`);
+      const r = await api("GET", `/v1/projects/${p}/attachments/${seg(a.attachment_id)}/asset`);
+      const detail = await api("GET", `/v1/projects/${p}/assets/${seg(r.asset.id)}`);
+      // Which version the attachment itself is, alongside the whole asset.
+      return { ...detail, attachment_version: r.version };
+    },
+  },
+  {
+    name: "asset_add_version",
+    description:
+      "Upload a local file as a new version of an asset, as a child of parent_version_id (get it from asset_get, or from a story attachment's version_id). If that version already has a child, this starts a branch: say so in note. Pass story_number or epic_number to move that story's or epic's attachment list to the new version. Files over 10 MB go straight to storage through an upload slot when the server offers one. Limit 50 MB; an asset that began as a pasted image takes images only (10 MB).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project_id: { type: "string", description: "The project UUID." },
+        asset_id: { type: "string", description: "The asset UUID." },
+        file_path: { type: "string", description: "Path of the local file to upload." },
+        parent_version_id: { type: "string", description: "The version this one follows." },
+        note: { type: "string", description: "What changed, or why this is a branch." },
+        story_number: { type: "number", description: "Move this story's attachment list to the new version." },
+        epic_number: { type: "number", description: "Move this epic's attachment list to the new version." },
+      },
+      required: ["project_id", "asset_id", "file_path", "parent_version_id"],
+    },
+    run: async (a) => {
+      if (a.story_number !== undefined && a.epic_number !== undefined) {
+        throw new Error("Give story_number or epic_number, not both.");
+      }
+      const filePath = path.resolve(String(a.file_path));
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile()) throw new Error(`${filePath} is not a file.`);
+      const p = seg(a.project_id);
+      const fields = {
+        parent_version_id: String(a.parent_version_id),
+        ...(a.note !== undefined ? { note: String(a.note) } : {}),
+        ...(a.story_number !== undefined ? { story_number: Number(a.story_number) } : {}),
+        ...(a.epic_number !== undefined ? { epic_number: Number(a.epic_number) } : {}),
+      };
+      const filename = path.basename(filePath);
+      const contentType = contentTypeFor(filename);
+
+      let direct = false;
+      if (stat.size > DIRECT_UPLOAD_ABOVE) {
+        const cfg = await api("GET", `/v1/projects/${p}/uploads/config`).catch(() => null);
+        direct = Boolean(cfg && cfg.direct_upload);
+      }
+      let slot = null;
+      if (direct) {
+        // Slot, PUT to the signed URL (no Foundry credentials: it goes to
+        // the bucket), complete. Same JSON back as the multipart route.
+        try {
+          slot = await api("POST", `/v1/projects/${p}/uploads`, {
+            purpose: "asset_version",
+            asset_id: String(a.asset_id),
+            filename,
+            content_type: contentType,
+            size: stat.size,
+            ...fields,
+          });
+        } catch (e) {
+          // A 5xx is the server failing to sign (on GCP: the runtime account
+          // lacks TokenCreator, or the IAM Credentials API is off). Send it
+          // through the API as multipart instead, as the web app does; that
+          // works up to Cloud Run's 32 MiB. A 4xx (too large, wrong type, no
+          // access) would fail the same way as multipart: surface it.
+          if (!(e.status >= 500)) throw e;
+        }
+      }
+      if (slot) {
+        const put = await fetch(slot.upload.url, {
+          method: slot.upload.method,
+          headers: slot.upload.headers,
+          body: fs.readFileSync(filePath),
+        });
+        if (!put.ok) {
+          throw new Error(`Upload to storage failed: ${put.status} ${await put.text()}`);
+        }
+        const done = await api("POST", `/v1/projects/${p}/uploads/${seg(slot.id)}/complete`);
+        return { via: "upload_slot", ...done };
+      }
+      const form = new FormData();
+      for (const [k, v] of Object.entries(fields)) form.append(k, String(v));
+      form.append("file", new Blob([fs.readFileSync(filePath)], { type: contentType }), filename);
+      const res = await apiForm("POST", `/v1/projects/${p}/assets/${seg(a.asset_id)}/versions`, form);
+      return { via: "multipart", ...res };
+    },
   },
 ];
 
 // One URL path segment, encoded, so an id can never add a path segment.
 function seg(v) {
   return encodeURIComponent(String(v));
+}
+
+// Above this size asset_add_version uploads through a slot when the server
+// offers one (EP-20, #673): Cloud Run refuses request bodies over 32 MiB.
+const DIRECT_UPLOAD_ABOVE = 10 * 1024 * 1024;
+
+// The server keeps the type it is given (and an image asset only takes
+// image/*), so name the common ones rather than send everything as bytes.
+const CONTENT_TYPES = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
+  webp: "image/webp", svg: "image/svg+xml", avif: "image/avif",
+  mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime",
+  pdf: "application/pdf", txt: "text/plain", md: "text/markdown",
+  csv: "text/csv", json: "application/json", html: "text/html",
+  zip: "application/zip", fig: "application/octet-stream",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+
+function contentTypeFor(filename) {
+  const ext = path.extname(filename).slice(1).toLowerCase();
+  return CONTENT_TYPES[ext] || "application/octet-stream";
+}
+
+// apiForm is api() for a multipart body: fetch sets the boundary.
+async function apiForm(method, apiPath, form) {
+  if (!API_KEY) {
+    throw new Error("FOUNDRY_API_KEY is not set. Export your Foundry workspace agent API key (fdrk_…) before using the tools.");
+  }
+  const res = await fetch(API_URL + apiPath, {
+    method,
+    headers: { Authorization: "Bearer " + API_KEY, ...modelHeaders(), ...legacyHeaders() },
+    body: form,
+  });
+  const text = await res.text();
+  let parsed;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = text;
+  }
+  if (!res.ok) {
+    const detail = parsed && parsed.message ? parsed.message : typeof parsed === "string" && parsed ? parsed : res.statusText;
+    throw new Error(`Draft API ${method} ${apiPath} → ${res.status}: ${detail}`);
+  }
+  return parsed;
 }
 
 // craft_call's reply is the app's own MCP result. Hand its content blocks to
