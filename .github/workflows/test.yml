@@ -47,3 +47,15 @@ jobs:
       # #679: asset_add_version's field names are checked literally: a
       # dropped parent_version_id is not refused, it parents on the head.
       - run: node scripts/test-asset-tools.js
+
+  handoff-tokens:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      # #660: a handoff (owner PATCH, no transition) must report the handing-
+      # off agent's spend in the same request. Before this only finish did,
+      # so PM and Architect lanes never showed up in a story's cost.
+      - run: node scripts/test-handoff-tokens.js
