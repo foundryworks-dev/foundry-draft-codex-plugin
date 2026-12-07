@@ -291,6 +291,26 @@ async function stubTests() {
     assert.strictEqual(seen.length, 0);
   });
 
+  // Not an asset tool, but this is the stub harness the plugin has (#688).
+  await test("create_story passes acceptance_criteria through, and omits it when not given", async () => {
+    seen.length = 0;
+    respond = () => [201, { number: 7 }];
+    const ac = "<ol><li>Sign in and open the project.</li><li>Open story #7. You should see …</li></ol>";
+    let r = await srv.call("create_story", { project_id: P, type: "chore", title: "With criteria", acceptance_criteria: ac });
+    assert.ok(r.value, r.error);
+    r = await srv.call("create_story", { project_id: P, type: "chore", title: "Without" });
+    assert.ok(r.value, r.error);
+    assert.deepStrictEqual(seen.map((s) => `${s.method} ${s.url}`), [
+      `POST /v1/projects/${P}/stories`,
+      `POST /v1/projects/${P}/stories`,
+    ]);
+    assert.deepStrictEqual(seen[0].json, { type: "chore", title: "With criteria", acceptance_criteria: ac });
+    assert.deepStrictEqual(seen[1].json, { type: "chore", title: "Without" });
+    const tools = (await srv.rpc("tools/list", {})).result.tools;
+    const cs = tools.find((t) => t.name === "create_story");
+    assert.strictEqual(cs.inputSchema.properties.acceptance_criteria.type, "string");
+  });
+
   srv.child.kill();
   stub.close();
 }

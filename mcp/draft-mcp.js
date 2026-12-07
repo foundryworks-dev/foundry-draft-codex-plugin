@@ -81,7 +81,7 @@ function legacyHeaders() {
   return parts.length ? { "X-Foundry-Legacy": parts.join(",") } : {};
 }
 
-const SERVER_INFO = { name: "draft", version: "1.2.0" };
+const SERVER_INFO = { name: "draft", version: "1.3.0" };
 // Echoed back to the client when it doesn't send its own preferred
 // protocol version in `initialize`.
 const DEFAULT_PROTOCOL = "2025-06-18";
@@ -741,6 +741,11 @@ const TOOLS = [
           description:
             "Optional source-story UUID recording provenance when this story is derived from another (e.g. an architect breaking a design into implementation stories). Use the parent's id (UUID, not its #number) from GET /v1/projects/{id}/board.",
         },
+        acceptance_criteria: {
+          type: "string",
+          description:
+            "Optional acceptance criteria, as HTML: a numbered list of plain-language steps a tester follows to check the work once it is deployed, including the basic ones (sign in, open the project, which page, which button) and what they should see after each. Whoever implements the story corrects them against what they built.",
+        },
       },
       required: ["project_id", "type", "title"],
     },
@@ -752,6 +757,8 @@ const TOOLS = [
       if (a.release_id != null) body.release_id = a.release_id;
       if (a.created_from_story_id != null)
         body.created_from_story_id = a.created_from_story_id;
+      if (a.acceptance_criteria != null)
+        body.acceptance_criteria = a.acceptance_criteria;
       return api("POST", `/v1/projects/${a.project_id}/stories`, body);
     },
   },
