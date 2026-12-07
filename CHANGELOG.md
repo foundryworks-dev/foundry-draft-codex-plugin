@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0 (unreleased; ships with #688)
+
+- **Acceptance criteria (#688).** `create_story` takes an optional
+  `acceptance_criteria` (HTML): the plain-language steps a tester follows to
+  check the work once it is deployed. `update_story` already forwarded the
+  field in `patch`, and `get_story` already returned it.
+
 ## 1.2.0 (unreleased; ships with the EP-20 rollout)
 
 - **Assets (EP-20, #679).** Two new tools. `asset_get` reads an asset (by
