@@ -1,5 +1,18 @@
 #!/usr/bin/env node
-// Foundry Agent Registry broker client (Registry S7, #194).
+// Foundry credential resolver for scripts and hooks, plus the legacy daemon
+// broker client.
+//
+// Agent sign-in v2 (#699): `resolve` and `release` work on this session's
+// lease file (~/.foundry/sessions/<harness-pid>.json, written by
+// $foundry-start through the foundry CLI), found by walking up this process's
+// ancestors. Curl-based skills (the watch loop's poller) and the SessionEnd
+// hook use them; neither needs the daemon.
+//
+//   node foundry-registry.js resolve   # prints KEY<TAB>URL
+//   node foundry-registry.js release   # releases this session's lease only
+//
+// The rest of this file is the original daemon client (Registry S7, #194),
+// kept for anyone who still runs `foundry daemon`.
 //
 // A thin client for the local `foundry daemon` (Registry S9): the plugins call
 // this to pick + claim an agent key instead of being handed a FOUNDRY_API_KEY by
@@ -38,6 +51,16 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const http = require("http");
+// The MCP server's lease code. Installed next to this file as
+// foundry-lease.js ($CODEX_HOME/scripts, #700); in a checkout it is ../mcp.
+const lease = (() => {
+  try {
+    return require("./foundry-lease.js");
+  } catch (e) {
+    if (e.code !== "MODULE_NOT_FOUND") throw e;
+    return require("../mcp/lease.js");
+  }
+})();
 
 function registryRoot() {
   return process.env.FOUNDRY_HOME || path.join(os.homedir(), ".foundry");
@@ -256,35 +279,25 @@ function resolveEnv(suffix) {
   return { value: "", name: "", legacy: false };
 }
 
-// resolve: print the effective credential as `KEY\tURL`. An explicit key in the
-// environment always wins (backward compatible); otherwise fall back to the
-// claimed active lease. Exit 4 if neither is available.
+// resolve: print the effective credential as `KEY\tURL`, in the same order as
+// the MCP server: an explicit key in the environment, then this session's
+// lease, then the legacy machine-wide active-lease.json. Exit 4 if none.
 function cmdResolve() {
   const key = resolveEnv("API_KEY");
-  if (key.value) {
-    const url = resolveEnv("API_URL").value || "https://app.foundryworks.dev";
-    // stdout is the data channel callers parse as `KEY\tURL` — the notice
-    // goes to stderr so it can't be mistaken for part of the credential.
-    if (key.legacy) {
-      process.stderr.write(
-        `notice: using ${key.name}. The FOUNDRY_* equivalents are preferred; ` +
-          `DRAFT_* keeps working.\n`,
-      );
-    }
-    process.stdout.write(`${key.value}\t${url}\n`);
+  if (key.legacy) {
+    // stdout is the data channel callers parse as `KEY\tURL`; the notice goes
+    // to stderr so it can't be mistaken for part of the credential.
+    process.stderr.write(
+      `notice: using ${key.name}. The FOUNDRY_* equivalents are preferred; ` +
+        `DRAFT_* keeps working.\n`,
+    );
+  }
+  const cred = new lease.LeaseHolder({ sessionPid: process.pid }).credential();
+  if (cred) {
+    process.stdout.write(`${cred.token}\t${cred.url}\n`);
     return;
   }
-  const lease = readJSON(activeLeasePath());
-  if (lease && lease.draft_api_key && lease.api_base_url) {
-    process.stdout.write(`${lease.draft_api_key}\t${lease.api_base_url}\n`);
-    return;
-  }
-  fail(
-    "No credential: FOUNDRY_API_KEY isn't set (nor the legacy DRAFT_API_KEY) " +
-      "and no key is claimed.\nRun the agents command to pick one from the " +
-      "registry.",
-    4,
-  );
+  fail(lease.NO_AGENT, 4);
 }
 
 async function cmdUsage(jsonArg) {
@@ -311,24 +324,34 @@ async function cmdUsage(jsonArg) {
   if (res.body && res.body.should_stop) process.exit(10);
 }
 
+// release: end this session's lease (the SessionEnd hook calls this). Only
+// this session's: other sessions on the machine keep theirs. Best effort,
+// 2-second timeout: the server frees an idle lease after 15 minutes anyway.
 async function cmdRelease() {
-  const lease = readJSON(activeLeasePath());
-  if (!lease || !lease.lease_id) {
-    // Nothing to release — treat as success so exit hooks stay quiet.
-    process.stdout.write("No active lease.\n");
+  const found = lease.findSessionFile();
+  if (!found) {
+    process.stdout.write("No lease held by this session.\n");
     return;
   }
-  try {
-    await daemonRequest(lease.daemon, "POST", `/leases/${lease.lease_id}/release`);
-  } catch {
-    // Best effort: the daemon/server idle auto-release reclaims it anyway.
+  const f = lease.readSession(found.path);
+  if (f && f.lease_id && f.token && f.api_base_url) {
+    try {
+      await fetch(`${f.api_base_url.replace(/\/+$/, "")}/v1/agent/leases/${f.lease_id}/release`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${f.token}` },
+        signal: AbortSignal.timeout(2000),
+      });
+    } catch {
+      /* the TTL frees it */
+    }
   }
   try {
-    fs.unlinkSync(activeLeasePath());
+    fs.unlinkSync(found.path);
   } catch {
     /* already gone */
   }
-  process.stdout.write("Released.\n");
+  const who = f && f.agent && f.agent.name ? `${f.agent.name} ` : "";
+  process.stdout.write(`Released ${who}(session ${found.pid}).\n`);
 }
 
 function writePrivate(p, contents) {

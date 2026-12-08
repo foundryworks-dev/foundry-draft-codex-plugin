@@ -8,17 +8,15 @@ MCP server.
 
 ## Configuration
 
-The MCP server reads its config from the environment:
-
-- `FOUNDRY_API_KEY` — the workspace agent API key. If it's not set in the
-  environment, resolve it from the registry:
-  `node "${CODEX_HOME:-$HOME/.codex}/scripts$foundry-registry.js" resolve`
-  prints `FOUNDRY_API_KEY<TAB>FOUNDRY_API_URL` (env if set, else a lease
-  claimed via `$foundry-agents`) — use it over REST. If that exits
-  non-zero, tell me to run `$foundry-agents` or export
-  `FOUNDRY_API_KEY`, and stop.
-- `FOUNDRY_API_URL` (optional) — defaults to
-  `https://app.foundryworks.dev`.
+- **Credential.** The MCP tools use this session's credential:
+  `FOUNDRY_API_KEY` if it is set (CI, headless), otherwise the agent picked
+  with `$foundry-start`. If a tool says "No Foundry agent selected", tell me
+  to run `$foundry-start`, and stop.
+- For REST calls (a background poller, for example), get the same
+  credential with
+  `node "${CODEX_HOME:-$HOME/.codex}/scripts/foundry-registry.js" resolve`,
+  which prints `KEY<TAB>URL`. Exit 4 means no credential: tell me to run
+  `$foundry-start`, and stop.
 
 ## 1. Load the workflow instructions — first, every time
 

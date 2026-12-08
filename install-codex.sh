@@ -170,15 +170,16 @@ command = "node"
 # it the two are indistinguishable from the inside — and the legacy-prefix
 # signal #458 needs would be unmeasurable.
 args = ["$1", "--server-key=foundry"]
-# Credentials come from your shell environment, not this file. Both name
-# pairs are listed so an operator on either keeps working — the MCP server
-# prefers FOUNDRY_* and falls back to DRAFT_* (#456).
-env_vars = ["FOUNDRY_API_KEY", "FOUNDRY_API_URL", "DRAFT_API_KEY", "DRAFT_API_URL"]
+# No credential lives in this file. The server signs in as the agent picked
+# with \$foundry-start (#700); an exported FOUNDRY_API_KEY (or DRAFT_API_KEY,
+# #456) still wins. Codex passes a server only the variables listed here, so
+# FOUNDRY_HOME / FOUNDRY_BIN / FOUNDRY_ENV are listed for the foundry CLI.
+env_vars = ["FOUNDRY_API_KEY", "FOUNDRY_API_URL", "DRAFT_API_KEY", "DRAFT_API_URL", "FOUNDRY_HOME", "FOUNDRY_BIN", "FOUNDRY_ENV"]
 
 [mcp_servers.draft]
 command = "node"
 args = ["$1", "--server-key=draft"]
-env_vars = ["FOUNDRY_API_KEY", "FOUNDRY_API_URL", "DRAFT_API_KEY", "DRAFT_API_URL"]
+env_vars = ["FOUNDRY_API_KEY", "FOUNDRY_API_URL", "DRAFT_API_KEY", "DRAFT_API_URL", "FOUNDRY_HOME", "FOUNDRY_BIN", "FOUNDRY_ENV"]
 $END_MARK
 EOF
 }
@@ -206,7 +207,7 @@ uninstall() {
     #   prompts/    the pre-#527 mechanism, which Codex no longer reads at all
     #   draft-*     the pre-#476 names; installs only ever copied, never removed
     # This also covers an install tree already deleted by hand.
-    for s in foundry-agents foundry-queue foundry-refresh foundry-watch foundry-work \
+    for s in foundry-agents foundry-queue foundry-refresh foundry-start foundry-watch foundry-work \
              draft-agents draft-queue draft-refresh draft-watch draft-work; do
         rm -rf "$CODEX_HOME/skills/$s"
         rm -f  "$CODEX_HOME/prompts/$s.md"
@@ -215,7 +216,7 @@ uninstall() {
     # shared directory and may hold prompts this plugin never wrote.
     rmdir "$CODEX_HOME/prompts" 2>/dev/null || true
 
-    rm -f "$CODEX_HOME/scripts/foundry-registry.js"
+    rm -f "$CODEX_HOME/scripts/foundry-registry.js" "$CODEX_HOME/scripts/foundry-lease.js"
     rm -rf "$INSTALL_ROOT"
     info "removed installed files ($INSTALL_ROOT, skills, broker client)"
     info "Done. Restart Codex to drop the draft MCP server."
@@ -297,10 +298,13 @@ main() {
         cp -R "${d%/}" "$CODEX_HOME/skills/"
     done
     cp "$dest"/scripts/foundry-registry.js "$CODEX_HOME/scripts/"
+    # The registry script's resolve/release share the MCP server's lease code
+    # (#700); it requires this sibling copy first.
+    cp "$dest"/mcp/lease.js "$CODEX_HOME/scripts/foundry-lease.js"
 
     # Upgrading from a pre-#527 install: Codex no longer reads ~/.codex/prompts,
     # so leaving these behind is dead weight that looks like a working install.
-    for s in foundry-agents foundry-queue foundry-refresh foundry-watch foundry-work \
+    for s in foundry-agents foundry-queue foundry-refresh foundry-start foundry-watch foundry-work \
              draft-agents draft-queue draft-refresh draft-watch draft-work; do
         rm -f "$CODEX_HOME/prompts/$s.md"
     done
@@ -308,12 +312,11 @@ main() {
 
     printf '\n'
     info "Done. Next steps:"
-    info "  • Export your workspace agent key in your shell profile:"
-    info "        export FOUNDRY_API_KEY=fdrk_..."
-    info "    (self-hosted Foundry only) also: export FOUNDRY_API_URL=https://your-foundry-host"
-    info "  • The legacy DRAFT_API_KEY / DRAFT_API_URL names still work if you"
-    info "    already have them exported — no need to change anything."
-    info "  • Restart Codex, then try:  \$foundry-queue"
+    info "  • Install the foundry CLI and sign in once (no API key needed):"
+    info "        curl -fsSL https://dl.foundryworks.dev/install.sh | sh && foundry login"
+    info "  • Restart Codex, then run  \$foundry-start  to pick a project and an agent."
+    info "  • CI / headless: an exported FOUNDRY_API_KEY (or the legacy DRAFT_API_KEY)"
+    info "    still works, and wins over \$foundry-start."
     info "  • Uninstall:  curl -fsSL https://dl.foundryworks.dev/install-codex.sh | sh -s -- --uninstall"
 }
 

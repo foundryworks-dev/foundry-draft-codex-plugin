@@ -67,6 +67,20 @@ check "remote: one [mcp_servers.foundry]" "$(count_key "$H" foundry)" "1"
 check "remote: one [mcp_servers.draft]"   "$(count_key "$H" draft)"   "1"
 if parses "$H"; then ok "remote: config.toml parses"; else bad "remote: config.toml parses"; fi
 
+# --- 1b. what $foundry-start needs (#700) ------------------------------------
+# The registry script's resolve/release require the lease code beside it, and
+# Codex passes an MCP server only the variables env_vars lists: without
+# FOUNDRY_HOME the server reads a different ~/.foundry than the CLI it runs.
+for H in "$WORK/h1"; do
+  if [ -f "$H/scripts/foundry-lease.js" ]; then ok "remote: foundry-lease.js installed"; else bad "remote: foundry-lease.js installed"; fi
+  if [ -f "$H/skills/foundry-start/SKILL.md" ]; then ok "remote: foundry-start skill installed"; else bad "remote: foundry-start skill installed"; fi
+  check "remote: both servers forward FOUNDRY_HOME" "$(grep -c '^env_vars = .*"FOUNDRY_HOME"' "$H/config.toml" || true)" "2"
+  check "remote: both servers forward FOUNDRY_BIN"  "$(grep -c '^env_vars = .*"FOUNDRY_BIN"' "$H/config.toml" || true)" "2"
+  rc=0; out="$(env -u FOUNDRY_API_KEY -u DRAFT_API_KEY FOUNDRY_HOME="$WORK/no-foundry" node "$H/scripts/foundry-registry.js" resolve 2>&1)" || rc=$?
+  check "remote: installed resolve runs, exits 4 with no credential" "$rc" "4"
+  case "$out" in *'$foundry-start'*) ok "remote: resolve names \$foundry-start";; *) bad "remote: resolve names \$foundry-start (got: $out)";; esac
+done
+
 # --- 2. clone install alone --------------------------------------------------
 H="$WORK/h2"; mkdir -p "$H"
 clone_install "$H"
@@ -139,6 +153,9 @@ CODEX_HOME="$H" FOUNDRY_CODEX_INSTALL_DIR="$H/install-root" \
   FOUNDRY_DOWNLOAD_BASE="file://$DL" sh "$REPO/install-codex.sh" --uninstall >/dev/null 2>&1
 check "uninstall: no foundry left" "$(count_key "$H" foundry)" "0"
 check "uninstall: no draft left"   "$(count_key "$H" draft)"   "0"
+for f in scripts/foundry-lease.js scripts/foundry-registry.js skills/foundry-start; do
+  if [ -e "$H/$f" ]; then bad "uninstall: removes $f"; else ok "uninstall: removes $f"; fi
+done
 check "uninstall: keeps other servers" \
   "$(grep -c '^\[mcp_servers\.somebody_elses\]' "$H/config.toml" || true)" "1"
 

@@ -15,13 +15,11 @@ every repo. Keep it short for that reason, or skip it and just invoke
 ```markdown
 ## Foundry/Draft
 
-If `FOUNDRY_API_KEY` is set in the environment, this machine is wired to
-a Foundry/Draft workspace. To see the agent work queue, run
-`$foundry-queue`. To start working tickets from it, run
-`$foundry-work`, or `$foundry-watch` to keep working as
-new tickets arrive. To re-pull the latest workflow instructions
-mid-session, run `$foundry-refresh`. If `FOUNDRY_API_KEY` is *not*
-set but a Foundry Agent Registry daemon is running, run
-`$foundry-agents` to pick and claim a key from the registry
-first. Do not start working tickets unprompted — wait to be asked.
+This machine can work on a Foundry/Draft workspace. To sign this
+session in as one of a project's agents, run `$foundry-start` (no API
+key needed; an exported `FOUNDRY_API_KEY` skips it). Then
+`$foundry-queue` shows the agent's work queue, `$foundry-work` works
+it, and `$foundry-watch` keeps working as new tickets arrive.
+`$foundry-refresh` re-pulls the latest workflow instructions
+mid-session. Do not start working tickets unprompted — wait to be asked.
 ```

@@ -17,8 +17,9 @@ Codex home directory:
 | Piece | Claude Code | Codex |
 | --- | --- | --- |
 | API access | MCP server (bundled) | **same MCP server** — `mcp/draft-mcp.js`, registered in `~/.codex/config.toml` |
-| Commands | plugin slash commands → `/foundry:work`, `/foundry:watch`, … | skills in `~/.codex/skills/`, invoked by `$` mention → `$foundry-work`, `$foundry-watch`, `$foundry-queue`, `$foundry-refresh`, `$foundry-agents` |
+| Commands | plugin slash commands → `/foundry:work`, `/foundry:watch`, … | skills in `~/.codex/skills/`, invoked by `$` mention → `$foundry-start`, `$foundry-work`, `$foundry-watch`, `$foundry-queue`, `$foundry-refresh` (`$foundry-agents` is an alias of start) |
 | "Draft is connected" notice | `SessionStart` hook | no equivalent — an optional `~/.codex/AGENTS.md` snippet (see `AGENTS.snippet.md`) |
+| Releasing the agent at session end | MCP server on exit, plus a `SessionEnd` hook | MCP server on exit only (no hook); Foundry's 15-minute idle timeout is the backstop |
 
 The MCP server is byte-for-byte the same one the Claude Code plugin
 ships — MCP is a standard protocol, so it's portable. (For now it's
@@ -105,7 +106,9 @@ step.
 
 If you'd rather wire it up yourself:
 
-1. Copy each `skills$foundry-*/` directory into `~/.codex/skills/`.
+1. Copy each `skills/foundry-*/` directory into `~/.codex/skills/`, and
+   `scripts/foundry-registry.js` plus `mcp/lease.js` (as
+   `foundry-lease.js`) into `~/.codex/scripts/`.
 2. Add this to `~/.codex/config.toml` (use the absolute path to your
    clone):
 
@@ -113,12 +116,12 @@ If you'd rather wire it up yourself:
    [mcp_servers.foundry]
    command = "node"
    args = ["/absolute/path/to/foundry-draft-codex-plugin/mcp/draft-mcp.js", "--server-key=foundry"]
-   env_vars = ["FOUNDRY_API_KEY", "FOUNDRY_API_URL", "DRAFT_API_KEY", "DRAFT_API_URL"]
+   env_vars = ["FOUNDRY_API_KEY", "FOUNDRY_API_URL", "DRAFT_API_KEY", "DRAFT_API_URL", "FOUNDRY_HOME", "FOUNDRY_BIN", "FOUNDRY_ENV"]
 
    [mcp_servers.draft]
    command = "node"
    args = ["/absolute/path/to/foundry-draft-codex-plugin/mcp/draft-mcp.js", "--server-key=draft"]
-   env_vars = ["FOUNDRY_API_KEY", "FOUNDRY_API_URL", "DRAFT_API_KEY", "DRAFT_API_URL"]
+   env_vars = ["FOUNDRY_API_KEY", "FOUNDRY_API_URL", "DRAFT_API_KEY", "DRAFT_API_URL", "FOUNDRY_HOME", "FOUNDRY_BIN", "FOUNDRY_ENV"]
    ```
 
    Both keys run the same script — the tool prefix a client exposes
@@ -132,59 +135,61 @@ If you'd rather wire it up yourself:
    either installer, it stops and asks you to delete these first. Only
    what sits inside the `# BEGIN/END foundry-draft` markers is managed.
 
-   `env_vars` forwards those variables from your shell environment, so
-   the key never has to be written into the config file. (`codex mcp
+   `env_vars` forwards those variables from your shell environment;
+   Codex passes a server nothing else of yours. No key needs to be
+   written anywhere: `$foundry-start` signs the session in. (`codex mcp
    add` is an alternative, but it sets fixed env values rather than
    forwarding them — the TOML block above is the recommended path.)
 
 ## Configure
 
-Set these in your shell profile. **Never commit the API key.**
+Nothing, for most people. Install the `foundry` CLI and sign in once:
+
+```sh
+curl -fsSL https://dl.foundryworks.dev/install.sh | sh   # v0.2.0+
+foundry login
+```
+
+Then run `$foundry-start` in each Codex session (see "Signing in").
+
+For CI and headless use, export a key instead. It wins over
+`$foundry-start`. **Never commit the API key.**
 
 | Variable        | Required | Default                          | Purpose                                    |
 | --------------- | -------- | -------------------------------- | ------------------------------------------ |
-| `FOUNDRY_API_KEY` | yes      | —                                | Your workspace agent API key (`fdrk_…`).   |
+| `FOUNDRY_API_KEY` | no       | —                                | A workspace agent API key (`fdrk_…`); wins over `$foundry-start`. |
 | `FOUNDRY_API_URL` | no       | `https://app.foundryworks.dev` | Override for a self-hosted Draft instance. |
+| `FOUNDRY_BIN`     | no       | `foundry` on `PATH`, then `~/.local/bin` | Where the `foundry` CLI is.     |
 
 **The `DRAFT_API_KEY` / `DRAFT_API_URL` names are still accepted** and are
 not going away. `FOUNDRY_*` wins when both are set; otherwise `DRAFT_*` is
 used and the plugin prints a one-line notice on stderr. Existing setups need
 no change (#456).
 
-Get an API key from your Draft workspace under **Settings → Agents**.
+### Signing in (`$foundry-start`)
 
-### Tool names: `foundry` and `draft`
+`$foundry-start` lists your projects and the project's agents (who's free,
+and who holds the rest: "held by Steve on mbp-2, 3 min ago"), and claims
+the one you pick. The MCP tools work as that agent straight away, with no
+restart.
 
-The plugin registers the MCP server under **two keys**, so both tool
-namespaces resolve to the same handler:
-
-| Namespace | Status |
-| --------- | ------ |
-| `mcp__foundry__*` | the name to use going forward |
-| `mcp__draft__*`   | still works; retired only once usage telemetry says nobody calls it (#458) |
-
-The prefix comes from the **client-side config key**, not from anything the
-server returns — `tools/list` hands back bare tool names like `queue`. So
-aliasing a namespace means mounting the same script twice. The cost is that
-every tool appears twice in a session's tool list; that is inherent to MCP
-namespacing, not something the server can dedupe (#457).
-
-Each registration passes its own `--server-key=` so the process knows which
-namespace it is serving — without it the two are indistinguishable, since
-`tools/list` returns bare names either way.
-
-### What gets reported about legacy names (#458)
-
-`draft.` / `DRAFT_*` / `draft:` are supported indefinitely, so retiring any of
-them has to be a decision backed by evidence rather than a guess. To make that
-possible, requests carry an `X-Foundry-Legacy` header naming the legacy names
-**this process is running on** — the `DRAFT_*` variables that supplied its
-config, and `prefix=draft` when invoked under the legacy namespace. The server
-logs those against your agent identity.
-
-It is names only: no credential, no arguments, no story content, and nothing
-at all is sent by a session already on `FOUNDRY_*` and `mcp__foundry__*`.
-
+- The `foundry` MCP server runs `foundry lease claim --session-pid <codex
+  pid>`. Your own sign-in stays inside the CLI; only the agent's lease token
+  reaches the plugin, and no tool result contains it.
+- The lease goes in `~/.foundry/sessions/<codex pid>.json`. Codex starts both
+  MCP servers as its direct children, so the second one finds the file by
+  walking up to its parent; so does `~/.codex/scripts/foundry-registry.js
+  resolve`. Two Codex sessions have two files, so they can work as two
+  agents.
+- Picking an agent someone else holds is refused, naming them. Your own other
+  session, or anyone's if you're a project admin, can be taken over.
+- The server heartbeats the lease, re-claims it once if it's lost, and
+  releases it when Codex exits. **Codex has no session-end hook**, so if
+  Codex is killed or the machine sleeps, Foundry frees the agent after 15
+  idle minutes. To release by hand: `foundry lease status`, then
+  `foundry lease release --session-pid` with the pid it lists.
+- `~/.foundry/recent.json` remembers the last project and agent per repo, so
+  the next `$foundry-start` there is one confirmation.
 
 ## Use
 
@@ -197,6 +202,9 @@ After install + restart, in a Codex session.
 > wrong sigil. The slash form belongs to the Claude Code plugin, where
 > commands are namespaced under the plugin (`/foundry:queue`).
 
+- **`$foundry-start`** — sign this session in as one of a project's
+  agents: pick a project, then an agent, then optionally start the watch
+  loop. See "Signing in".
 - **`$foundry-queue`** — show the stories waiting in your agent
   queue (read-only).
 - **`$foundry-work`** — work the queue: claim the top story,
@@ -211,17 +219,7 @@ After install + restart, in a Codex session.
   them as canonical for the rest of the session (read-only). Handy for a
   long-running session when the workflow rules may have changed
   server-side.
-- **`$foundry-agents`** — pick an agent key from the **Foundry
-  Agent Registry** instead of exporting one by hand. When the local
-  `foundry daemon` is running and `FOUNDRY_API_KEY` is unset, this lists
-  the keys in a table — a Cross-Project column (workspace-level agents)
-  and a Project column (project-scoped agents), plus availability — you
-  choose one, and the plugin claims it for the session via the
-  daemon. If `FOUNDRY_API_KEY` is already set, the registry flow is
-  skipped entirely. `install.sh` places the broker client at
-  `~/.codex/scripts/foundry-registry.js`. (Codex has no session-end
-  hook, so release the key with the broker's `release` when done — the
-  daemon/server idle auto-release is the backstop.)
+- **`$foundry-agents`** — the old name for `$foundry-start`; still works.
 
 ## MCP tools
 
@@ -285,11 +283,16 @@ against a real stack when `FOUNDRY_E2E_API_URL`, `_TOKEN`, `_PROJECT` and
 
 ```
 mcp/draft-mcp.js        zero-dependency MCP server wrapping the Draft API
-skills$foundry-work/SKILL.md    $foundry-work    — the ticket-working loop
-skills$foundry-watch/SKILL.md   $foundry-watch   — the loop, but it keeps polling
-skills$foundry-queue/SKILL.md   $foundry-queue   — read-only queue view
-skills$foundry-refresh/SKILL.md $foundry-refresh — re-pull the workflow context
-scripts/install.sh      copies prompts + wires up config.toml
+mcp/lease.js            credential resolution and the session's agent lease
+skills/foundry-start/SKILL.md   $foundry-start   — pick a project and an agent
+skills/foundry-agents/SKILL.md  $foundry-agents  — alias for $foundry-start
+skills/foundry-work/SKILL.md    $foundry-work    — the ticket-working loop
+skills/foundry-watch/SKILL.md   $foundry-watch   — the loop, but it keeps polling
+skills/foundry-queue/SKILL.md   $foundry-queue   — read-only queue view
+skills/foundry-refresh/SKILL.md $foundry-refresh — re-pull the workflow context
+scripts/foundry-registry.js     `resolve` / `release` this session's credential
+scripts/test-lease.js   $foundry-start end to end, with the real foundry CLI
+scripts/install.sh      copies skills + wires up config.toml
 AGENTS.snippet.md       optional ~/.codex/AGENTS.md "Draft is connected" note
 ```
 
