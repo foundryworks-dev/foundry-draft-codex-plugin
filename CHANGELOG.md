@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.4.0 (unreleased; ships with #700)
+
+- **`$foundry-start` (Agent sign-in v2, #700).** Pick a project, then an
+  agent, then optionally the watch loop. No API key: the MCP server signs the
+  session in through the `foundry` CLI (v0.2.0+) and your `foundry login`.
+  Five new tools drive it: `foundry_status`, `foundry_projects`,
+  `foundry_agents`, `foundry_claim` and `foundry_release`. Ported from the
+  Claude Code plugin (#699); `mcp/lease.js` is the same code.
+- The MCP tools use the session's agent right after the claim, with no
+  restart. Credential order: `FOUNDRY_API_KEY`, then this session's agent,
+  then the legacy `active-lease.json` (with a notice).
+- One lease per Codex session, in `~/.foundry/sessions/<codex pid>.json`, so
+  two sessions can work as two agents. The claiming server heartbeats it,
+  re-claims it once after a 401, and releases it when Codex exits. Codex has
+  no end-of-session hook; Foundry's 15-minute idle timeout is the backstop.
+- `$foundry-agents` is now an alias for `$foundry-start`.
+- Installers: no API key step. `env_vars` also forwards `FOUNDRY_HOME`,
+  `FOUNDRY_BIN` and `FOUNDRY_ENV` (Codex passes a server nothing else), and
+  `mcp/lease.js` is installed beside the registry script as
+  `~/.codex/scripts/foundry-lease.js`. Uninstall removes both.
+- Fixed: the skills called `scripts$foundry-registry.js`, which a shell reads
+  as `scripts-registry.js` (a `/` turned into `$` in the #527 rename).
+
 ## 1.3.0 (unreleased; ships with #688)
 
 - **Acceptance criteria (#688).** `create_story` takes an optional

@@ -59,3 +59,21 @@ jobs:
       # off agent's spend in the same request. Before this only finish did,
       # so PM and Architect lanes never showed up in a story's cost.
       - run: node scripts/test-handoff-tokens.js
+
+  lease:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      # #700: $foundry-start's tools against the REAL foundry CLI, so the
+      # plugin is tested on what the CLI prints, not on a copy of it.
+      - name: Fetch the foundry CLI (v0.2.0)
+        run: |
+          base=https://dl.foundryworks.dev/foundry/v0.2.0
+          curl -fsSLO "$base/foundry-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSLO "$base/SHA256SUMS"
+          grep x86_64-unknown-linux-musl SHA256SUMS | sha256sum -c -
+          tar xzf foundry-x86_64-unknown-linux-musl.tar.gz
+      - run: FOUNDRY_BIN="$PWD/foundry" node scripts/test-lease.js

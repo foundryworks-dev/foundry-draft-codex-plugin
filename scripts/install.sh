@@ -56,7 +56,9 @@ rmdir "$CODEX_HOME/prompts" 2>/dev/null || true
 # the client is installed under $CODEX_HOME/scripts where they can find it.
 mkdir -p "$CODEX_HOME/scripts"
 cp "$REPO_DIR"/scripts/foundry-registry.js "$CODEX_HOME/scripts/"
-echo "  ✓ copied registry broker client → $CODEX_HOME/scripts/foundry-registry.js"
+# Its resolve/release share the MCP server's lease code (#700).
+cp "$REPO_DIR"/mcp/lease.js "$CODEX_HOME/scripts/foundry-lease.js"
+echo "  ✓ copied credential helper → $CODEX_HOME/scripts/foundry-registry.js"
 
 # --- 2. MCP server in config.toml -----------------------------------
 mkdir -p "$CODEX_HOME"
@@ -130,15 +132,16 @@ command = "node"
 # it the two are indistinguishable from the inside — and the legacy-prefix
 # signal #458 needs would be unmeasurable.
 args = ["$REPO_DIR/mcp/draft-mcp.js", "--server-key=foundry"]
-# Credentials come from your shell environment, not this file. Both name
-# pairs are listed so an operator on either keeps working — the MCP server
-# prefers FOUNDRY_* and falls back to DRAFT_* (#456).
-env_vars = ["FOUNDRY_API_KEY", "FOUNDRY_API_URL", "DRAFT_API_KEY", "DRAFT_API_URL"]
+# No credential lives in this file. The server signs in as the agent picked
+# with \$foundry-start (#700); an exported FOUNDRY_API_KEY (or DRAFT_API_KEY,
+# #456) still wins. Codex passes a server only the variables listed here, so
+# FOUNDRY_HOME / FOUNDRY_BIN / FOUNDRY_ENV are listed for the foundry CLI.
+env_vars = ["FOUNDRY_API_KEY", "FOUNDRY_API_URL", "DRAFT_API_KEY", "DRAFT_API_URL", "FOUNDRY_HOME", "FOUNDRY_BIN", "FOUNDRY_ENV"]
 
 [mcp_servers.draft]
 command = "node"
 args = ["$REPO_DIR/mcp/draft-mcp.js", "--server-key=draft"]
-env_vars = ["FOUNDRY_API_KEY", "FOUNDRY_API_URL", "DRAFT_API_KEY", "DRAFT_API_URL"]
+env_vars = ["FOUNDRY_API_KEY", "FOUNDRY_API_URL", "DRAFT_API_KEY", "DRAFT_API_URL", "FOUNDRY_HOME", "FOUNDRY_BIN", "FOUNDRY_ENV"]
 $END_MARK
 EOF
 echo "  ✓ wrote [mcp_servers.foundry] + [mcp_servers.draft] → $CONFIG"
@@ -146,13 +149,11 @@ echo "  ✓ wrote [mcp_servers.foundry] + [mcp_servers.draft] → $CONFIG"
 cat <<'EOF'
 
 Done. Next steps:
-  • Export your workspace agent key in your shell profile:
-      export FOUNDRY_API_KEY=fdrk_...
-  • (Self-hosted Foundry only) also export:
-      export FOUNDRY_API_URL=https://your-foundry-host
-  • The legacy DRAFT_API_KEY / DRAFT_API_URL names still work if you
-    already have them exported — no need to change anything.
-  • Restart Codex, then try:  $foundry-queue
+  • Install the foundry CLI and sign in once (no API key needed):
+      curl -fsSL https://dl.foundryworks.dev/install.sh | sh && foundry login
+  • Restart Codex, then run  $foundry-start  to pick a project and an agent.
+  • CI / headless: an exported FOUNDRY_API_KEY (or the legacy
+    DRAFT_API_KEY) still works, and wins over $foundry-start.
 
 Optional: see AGENTS.snippet.md for a one-paragraph note you can add
 to ~/.codex/AGENTS.md so Codex knows the Draft commands exist.

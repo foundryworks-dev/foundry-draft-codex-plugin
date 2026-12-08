@@ -7,18 +7,19 @@
 // global `fetch` for HTTP. No build step, no `npm install` — the
 // plugin can run it straight from source.
 //
-// Config (environment):
-//   FOUNDRY_API_KEY / DRAFT_API_KEY  required — workspace agent API key (fdrk_…)
-//   FOUNDRY_API_URL / DRAFT_API_URL  optional — defaults to
-//                                    https://app.foundryworks.dev
+// Credentials (#699), per request, first match wins:
+//   FOUNDRY_API_KEY / DRAFT_API_KEY  a workspace agent API key (fdrk_…), with
+//   FOUNDRY_API_URL / DRAFT_API_URL  (default https://app.foundryworks.dev)
+//   the agent this session signed in as with $foundry-start (see lease.js)
+//   the legacy machine-wide ~/.foundry/active-lease.json
 //
 // Foundry is a suite now, so the FOUNDRY_* names are the ones to reach
 // for. The DRAFT_* names keep working indefinitely (#456) — they're
 // exported in operator shells and baked into agent configs we don't
 // control, and a host redirect can't paper over an env var rename.
 //
-// The server starts fine even without a key; tool *calls* then fail
-// with a clear, actionable error, so `tools/list` stays discoverable.
+// The server starts fine without a credential; tool *calls* then fail
+// with an error naming $foundry-start, so `tools/list` stays discoverable.
 "use strict";
 
 const fs = require("fs");
@@ -41,11 +42,10 @@ function resolveEnv(suffix, fallback) {
   return fallback;
 }
 
-const API_URL = resolveEnv("API_URL", "https://app.foundryworks.dev").replace(
-  /\/+$/,
-  "",
-);
-const API_KEY = resolveEnv("API_KEY", "");
+// Only for the legacy-name notice below; the credential itself is resolved
+// per request by the lease holder.
+resolveEnv("API_URL", "");
+resolveEnv("API_KEY", "");
 
 // Once per process, never per request (#456). It has to go to stderr:
 // stdout is the MCP JSON-RPC channel, and a stray line there corrupts
@@ -81,7 +81,13 @@ function legacyHeaders() {
   return parts.length ? { "X-Foundry-Legacy": parts.join(",") } : {};
 }
 
-const SERVER_INFO = { name: "draft", version: "1.3.0" };
+const SERVER_INFO = { name: "draft", version: "1.4.0" };
+
+const { LeaseHolder } = require("./lease");
+const holder = new LeaseHolder({
+  plugin: "codex",
+  pluginVersion: SERVER_INFO.version,
+});
 // Echoed back to the client when it doesn't send its own preferred
 // protocol version in `initialize`.
 const DEFAULT_PROTOCOL = "2025-06-18";
@@ -524,31 +530,53 @@ function modelHeaders() {
   return h;
 }
 
-async function api(method, path, body) {
-  if (!API_KEY) {
-    throw new Error(
-      "FOUNDRY_API_KEY is not set. Export your Foundry workspace agent " +
-        "API key (fdrk_…) before using the tools. (DRAFT_API_KEY is " +
-        "still accepted.)",
-    );
-  }
-  const res = await fetch(API_URL + path, {
-    method,
-    headers: {
-      Authorization: "Bearer " + API_KEY,
+// send makes one authenticated request with the session's credential. On a
+// 401 from a lease, the lease holder re-claims the agent (or picks up the one
+// the other MCP server re-claimed) and the request is retried once.
+async function send(method, apiPath, makeInit) {
+  let cred = holder.credential();
+  if (!cred) throw holder.noAgentError();
+  for (let attempt = 0; ; attempt++) {
+    const init = makeInit();
+    init.method = method;
+    init.headers = {
+      Authorization: "Bearer " + cred.token,
       ...modelHeaders(),
       ...legacyHeaders(),
-      ...(body ? { "Content-Type": "application/json" } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const text = await res.text();
-  let parsed;
-  try {
-    parsed = text ? JSON.parse(text) : null;
-  } catch {
-    parsed = text;
+      ...(init.headers || {}),
+    };
+    const res = await fetch(cred.url + apiPath, init);
+    if (res.status === 401 && attempt === 0 && cred.lease) {
+      const next = await holder.recover(cred.lease.lease_id);
+      if (next) {
+        cred = next;
+        continue;
+      }
+      const e = new Error(
+        `This session's sign-in as ${(cred.lease.agent && cred.lease.agent.name) || "its agent"} has ended. Run $foundry-start.`,
+      );
+      e.status = 401;
+      throw e;
+    }
+    return res;
   }
+}
+
+async function parseBody(res) {
+  const text = await res.text();
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return text;
+  }
+}
+
+async function api(method, path, body) {
+  const res = await send(method, path, () => ({
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  }));
+  const parsed = await parseBody(res);
   if (!res.ok) {
     const detail =
       parsed && parsed.message
@@ -581,6 +609,66 @@ const idArgs = {
 const MCP_RESULT = Symbol("mcpResult");
 
 const TOOLS = [
+  // ---- Sign-in (#699): $foundry-start drives these. They run the foundry
+  // CLI with the operator's own sign-in, which never enters this process;
+  // only the agent's lease token does, and no tool result contains it.
+  {
+    name: "foundry_status",
+    description:
+      "Where this session stands before $foundry-start: whether FOUNDRY_API_KEY is set (it wins, no sign-in needed), whether the foundry CLI is installed and signed in, the agent this session holds, and the project and agent last used in this repo with whether that agent is free. `next` says what to do when something is missing.",
+    inputSchema: { type: "object", properties: {} },
+    run: () => holder.status(),
+  },
+  {
+    name: "foundry_projects",
+    description: "List the projects the signed-in operator belongs to (id, slug, name, workspace, and `ref`, the value to pass as `project`).",
+    inputSchema: { type: "object", properties: {} },
+    run: () => holder.projects(),
+  },
+  {
+    name: "foundry_agents",
+    description:
+      "List a project's agents: role, status (available | held), the holder (name, host, plugin, last seen) when held, `claimable` (free, or held but yours to take over), and a recent raw-key warning. `project` may be omitted when the operator has only one project.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "Project ref, slug, workspace/slug, name or id." },
+      },
+    },
+    run: (a) => holder.agents(a.project),
+  },
+  {
+    name: "foundry_claim",
+    description:
+      "Sign this session in as an agent. Every Foundry tool then acts as that agent at once, with no restart. The lease is heartbeated while the session is open and released when it ends. Fails with error agent_in_use, naming the holder, when someone else holds the agent; pass takeover only when the result said can_take_over and the operator agreed. If this session already holds an agent, it switches to the new one.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "Project ref, slug, workspace/slug, name or id." },
+        agent: { type: "string", description: "Agent name, role or user id." },
+        takeover: { type: "boolean", description: "Replace the session holding the agent (your own, or anyone's if you're a project admin)." },
+      },
+      required: ["agent"],
+    },
+    run: async (a) => {
+      try {
+        return await holder.claim(a);
+      } catch (e) {
+        // agent_in_use etc.: keep the CLI's structured fields for the skill.
+        if (e.details) {
+          const err = new Error(JSON.stringify(e.details));
+          throw err;
+        }
+        throw e;
+      }
+    },
+  },
+  {
+    name: "foundry_release",
+    description: "Release the agent this session holds, so someone else can take it. Foundry tools then need $foundry-start again.",
+    inputSchema: { type: "object", properties: {} },
+    run: () => holder.release(),
+  },
   {
     name: "whoami",
     description:
@@ -1152,21 +1240,10 @@ function contentTypeFor(filename) {
 
 // apiForm is api() for a multipart body: fetch sets the boundary.
 async function apiForm(method, apiPath, form) {
-  if (!API_KEY) {
-    throw new Error("FOUNDRY_API_KEY is not set. Export your Foundry workspace agent API key (fdrk_…) before using the tools.");
-  }
-  const res = await fetch(API_URL + apiPath, {
-    method,
-    headers: { Authorization: "Bearer " + API_KEY, ...modelHeaders(), ...legacyHeaders() },
-    body: form,
-  });
-  const text = await res.text();
-  let parsed;
-  try {
-    parsed = text ? JSON.parse(text) : null;
-  } catch {
-    parsed = text;
-  }
+  // A FormData body can be sent once; makeInit is only called again after a
+  // 401, and the body was refused before it was read.
+  const res = await send(method, apiPath, () => ({ body: form }));
+  const parsed = await parseBody(res);
   if (!res.ok) {
     const detail = parsed && parsed.message ? parsed.message : typeof parsed === "string" && parsed ? parsed : res.statusText;
     throw new Error(`Draft API ${method} ${apiPath} → ${res.status}: ${detail}`);
@@ -1195,16 +1272,16 @@ function craftPassthrough(res) {
 
 // ------------------------------------------------------- MCP transport
 
-function send(msg) {
+function sendMessage(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");
 }
 
 function reply(id, result) {
-  send({ jsonrpc: "2.0", id, result });
+  sendMessage({ jsonrpc: "2.0", id, result });
 }
 
 function replyError(id, code, message) {
-  send({ jsonrpc: "2.0", id, error: { code, message } });
+  sendMessage({ jsonrpc: "2.0", id, error: { code, message } });
 }
 
 async function handle(msg) {
@@ -1318,9 +1395,27 @@ if (require.main !== module) {
   // stream unrefs itself; Node then exits on its own once any in-flight
   // tool calls have settled and written their responses. Calling
   // process.exit() here would kill pending fetches mid-flight.
+  //
+  // The session is over, though, so release the agent this process claimed
+  // (#700). Codex has no end-of-session hook: this is the release, and the
+  // server's 15-minute idle timeout is the backstop. The heartbeat timer is
+  // unref'd, so it never holds the process open; the release fetch (2 s at
+  // most) does, briefly.
+  process.stdin.on("end", () => {
+    holder.releaseOnExit().catch(() => {});
+  });
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+    process.on(sig, () => {
+      holder
+        .releaseOnExit()
+        .catch(() => {})
+        .finally(() => process.exit(0));
+    });
+  }
 
+  const cred = holder.credential();
   process.stderr.write(
-    `draft-mcp ${SERVER_INFO.version} ready — API ${API_URL}` +
-      (API_KEY ? "\n" : " (FOUNDRY_API_KEY not set)\n"),
+    `draft-mcp ${SERVER_INFO.version} ready — ` +
+      (cred ? `API ${cred.url} (${cred.source})\n` : "no credential yet (run $foundry-start)\n"),
   );
 }
